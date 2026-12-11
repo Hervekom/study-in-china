@@ -1,24 +1,43 @@
 # Keeps the free Supabase project awake: Supabase pauses free projects
-# after about a week without activity, which breaks sign-in on the site.
-# Reads the public site settings every 2 days (public key only, read-only).
+# that get too little database activity over 7 days, which breaks sign-in
+# on the site. Supabase says "a few user requests to the database each day"
+# is typically enough, so this reads the public site settings twice a day,
+# three requests per run (public key only, read-only).
 name: Supabase keep-alive
 
 on:
   schedule:
-    - cron: "17 6 */2 * *"
+    - cron: "17 6,18 * * *"
   workflow_dispatch:
 
 jobs:
   ping:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Ping Supabase
         env:
           SUPABASE_URL: https://gtmzayvorvajufhcpxjk.supabase.co
           SUPABASE_PUBLISHABLE_KEY: sb_publishable_1t6w_YnKEylif06X2wAcbw_CBdwu9PM
         run: |
-          code=$(curl -s -o /dev/null -w "%{http_code}" \
-            "$SUPABASE_URL/rest/v1/site_content?select=id&limit=1" \
-            -H "apikey: $SUPABASE_PUBLISHABLE_KEY")
-          echo "Supabase answered HTTP $code"
-          test "$code" = "200"
+          set +e
+          failed=0
+          for i in 1 2 3; do
+            code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 30 \
+              --retry 2 --retry-delay 5 \
+              "$SUPABASE_URL/rest/v1/site_content?select=id&limit=1" \
+              -H "apikey: $SUPABASE_PUBLISHABLE_KEY")
+            rc=$?
+            if [ "$rc" = "6" ]; then
+              echo "::error::Supabase host does not resolve (curl exit 6). The project is most likely PAUSED. Resume it in the Supabase dashboard, then re-run this workflow."
+              exit 1
+            elif [ "$rc" != "0" ]; then
+              echo "::error::Request $i failed (curl exit $rc)."
+              failed=1
+            else
+              echo "Request $i: Supabase answered HTTP $code"
+              [ "$code" = "200" ] || failed=1
+            fi
+            sleep 20
+          done
+          exit $failed
